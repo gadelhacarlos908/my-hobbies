@@ -35,3 +35,19 @@ description: Padrões de banco de dados do my-hobbies (PostgreSQL 16). Use ao cr
 - FKs para `hobbies` usam `ON DELETE RESTRICT`. O fluxo de exclusão confirmada fica em `padroes-php`.
 - FKs para `itens_consumo` usam `ON DELETE CASCADE`. Antes de apagar, o PHP avisa quantos registros existem e pede confirmação.
 - Valores calculáveis, como streak e nota atual, não viram coluna. São obtidos por query a partir do histórico.
+
+## Consultas de estatística
+
+- Sequência de dias seguidos (streak): técnica "ilhas". Com os dias distintos praticados, `data - ROW_NUMBER() OVER (PARTITION BY hobby_id ORDER BY data)::int` dá o mesmo valor para dias consecutivos; agrupar por esse valor dá cada sequência, com `COUNT(*)`, `MIN(data)` e `MAX(data)`. Exemplo: `myskills_stats_sequencias` em `src/db/mySkills.php`.
+- Intervalo entre registros: `LAG(data) OVER (PARTITION BY ... ORDER BY data)` traz a data anterior. Para ficar com uma linha por grupo (a maior pausa de cada hobby), use `DISTINCT ON (grupo) ... ORDER BY grupo, critério DESC`.
+- O mais frequente: `mode() WITHIN GROUP (ORDER BY expressão)`. No empate, vence o primeiro na ordem.
+- Valor de uma linha escolhida dentro do grupo: `(array_agg(coluna ORDER BY critério))[1]`.
+- Série com meses zerados: `generate_series(inicio, fim - interval '1 month', interval '1 month')` com `LEFT JOIN`. Se o lado direito tiver mais de uma tabela, junte-as entre parênteses (`LEFT JOIN (a JOIN b ON ...) ON ...`) para não perder os meses vazios.
+- Datas que dependem do "hoje" do usuário recebem o dia como parâmetro (`$2::date`) vindo do PHP, porque o banco roda em UTC.
+
+## Paginação
+
+- Listas paginadas usam `LIMIT $n OFFSET $m` como parâmetros (`sql_pagina()` em `src/funcoes/paginacao.php`), sempre no fim da consulta, depois do `ORDER BY`.
+- O total de registros do filtro vem na mesma consulta, com `COUNT(*) OVER() AS total_linhas`: a window function é calculada antes do `LIMIT`, então cada linha da página traz o total geral.
+- A ordem precisa ser estável, terminando numa coluna única (`..., id`); sem isso, um registro pode aparecer em duas páginas ou em nenhuma.
+- `OFFSET` fica lento em tabelas muito grandes (o banco lê e descarta as linhas puladas). Para o volume do my-hobbies é suficiente; a alternativa seria paginação por chave (`WHERE (data, id) < ($ultima_data, $ultimo_id)`).

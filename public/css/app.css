@@ -38,3 +38,60 @@
     background: #fff;
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
 }
+
+/* myStats: barra horizontal proporcional ao valor do mês. A largura vem do PHP, em %. */
+.celula-grafico {
+    width: 220px;
+}
+
+.barra-grafico {
+    display: inline-block;
+    height: 12px;
+    background: #4a7bd0;
+    border-radius: 2px;
+}
+
+/* Aviso ao lado dos campos de tempo (public/js/tempo.js). */
+.aviso-tempo {
+    color: #b00020;
+    margin-left: 6px;
+}
+
+/* Metas do MySkills: barra de progresso de 0 a 100%. A largura vem do PHP. */
+.barra-progresso {
+    display: inline-block;
+    width: 200px;
+    height: 12px;
+    background: #e4e4e4;
+    border-radius: 2px;
+    overflow: hidden;
+    vertical-align: middle;
+}
+
+.barra-progresso > span {
+    display: block;
+    height: 100%;
+    background: #4a7bd0;
+}
+
+.barra-progresso > span.atingida {
+    background: #2e8b57;
+}
+
+/* Metas pausadas ficam apagadas. */
+.meta-inativa {
+    opacity: 0.55;
+}
+
+/* Navegação entre páginas das listas (src/front/layout/paginacao.php). */
+.paginacao {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 0;
+}
+
+.paginacao strong {
+    padding: 0 4px;
+    border-bottom: 2px solid #4a7bd0;
+}

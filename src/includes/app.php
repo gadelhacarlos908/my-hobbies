@@ -2,7 +2,10 @@
 
 require __DIR__ . "/../funcoes/funcoes_banco_dados.php";
 require __DIR__ . "/../funcoes/uteis.php";
+
+date_default_timezone_set(config_app()["fuso"]);
 require __DIR__ . "/../funcoes/filtros.php";
+require __DIR__ . "/../funcoes/paginacao.php";
 
 // Erros nunca aparecem para o usuário: os detalhes vão para tmp/erroDB (configurado no Dockerfile)
 // e a pessoa vê só uma mensagem genérica.

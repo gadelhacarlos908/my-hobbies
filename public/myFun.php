@@ -4,25 +4,46 @@ require __DIR__ . "/../src/includes/app.php";
 
 $usuario_id = exigir_login();
 require __DIR__ . "/../src/db/myFun.php";
+require __DIR__ . "/../src/funcoes/myfun_dados.php";
+require __DIR__ . "/../src/funcoes/stats.php";
 
 const PAGINA = "myFun.php";
 
-// Categorias fixas do MyFun. Cada uma é um hobby criado no primeiro cadastro.
-const SECOES = [
-    "games" => ["nome" => "Games", "tipos" => ["jogo" => "Jogo"]],
-    "filmes" => ["nome" => "Filmes", "tipos" => ["filme" => "Filme"]],
-    "livros" => ["nome" => "Livros", "tipos" => ["livro" => "Livro"]],
-    "mangas_hqs" => ["nome" => "Mangás/HQs", "tipos" => ["manga_hq" => "Mangá/HQ"]],
-    "series" => ["nome" => "Séries", "tipos" => ["serie" => "Série", "anime" => "Anime"]],
-    "musicas" => ["nome" => "Músicas", "tipos" => ["musica" => "Música"]],
-];
+// MyStats do MyFun: situação dos itens, média das notas, concluídos e horas por categoria.
+// O período vem do filtro (pagina=my_fun, chave "stats" na sessão).
+function mystats($usuario_id)
+{
+    $url = PAGINA . "?tela=stats";
+    $filtro = filtros_processar("my_fun", "stats", $url);
+    $anos = stats_anos(myfun_stats_anos($usuario_id));
+    [$periodo, $inicio, $fim, $periodo_texto] = stats_periodo($filtro["periodo"] ?? "12m", $anos);
 
-const STATUS = [
-    "quero" => "Quero",
-    "em_andamento" => "Em andamento",
-    "concluido" => "Concluído",
-    "abandonado" => "Abandonado",
-];
+    exibir(["myFun/stats"], [
+        "titulo" => "MyFun: MyStats",
+        "menu" => "my_fun",
+        "lista_url" => $url,
+        "anos" => $anos,
+        "periodo" => $periodo,
+        "periodo_texto" => $periodo_texto,
+        "secoes" => SECOES,
+        "status" => STATUS,
+        "por_situacao" => myfun_stats_situacao($usuario_id),
+        "medias" => myfun_stats_medias($usuario_id),
+        "concluidos" => mystats_por_categoria(myfun_stats_concluidos($usuario_id, $inicio, $fim)),
+        "minutos" => mystats_por_categoria(myfun_stats_minutos($usuario_id, $inicio, $fim)),
+    ]);
+}
+
+// Uma linha por categoria do MyFun, na ordem de SECOES, com zero onde a consulta não trouxe nada.
+function mystats_por_categoria($totais)
+{
+    $linhas = [];
+
+    foreach(SECOES as $secao)
+        $linhas[] = ["categoria" => $secao["nome"], "total" => (int) ($totais[$secao["nome"]] ?? 0)];
+
+    return com_barras($linhas);
+}
 
 function registros_dados_post($secao)
 {
@@ -54,14 +75,17 @@ function registros_validar($secao, $dados, $acao)
     return null;
 }
 
-function avaliacoes_dados_post()
+// Review e data de conclusão só valem quando a situação é Concluído ou Abandonado.
+// Nas outras, são descartadas mesmo que cheguem no POST.
+function avaliacoes_dados_post($status)
 {
     $nota = texto_ou_null($_POST["nota"] ?? "");
+    $encerrado = in_array($status, SITUACOES_ENCERRADAS, true);
 
     return [
         "nota" => $nota === null ? null : str_replace(",", ".", $nota),
-        "review" => texto_ou_null($_POST["review"] ?? ""),
-        "data_conclusao" => texto_ou_null($_POST["data_conclusao"] ?? ""),
+        "review" => $encerrado ? texto_ou_null($_POST["review"] ?? "") : null,
+        "data_conclusao" => $encerrado ? texto_ou_null($_POST["data_conclusao"] ?? "") : null,
     ];
 }
 
@@ -89,6 +113,33 @@ function avaliacoes_validar($dados)
     return null;
 }
 
+// A duração chega em HH:MM e vai para o banco em minutos.
+function sessoes_dados_post()
+{
+    return [
+        "data" => $_POST["data"] ?? "",
+        "duracao" => hhmm_para_minutos($_POST["duracao"] ?? ""),
+        "observacoes" => texto_ou_null($_POST["observacoes"] ?? ""),
+    ];
+}
+
+function sessoes_validar($dados)
+{
+    if(!data_valida($dados["data"]))
+        return "Informe uma data válida.";
+
+    if($dados["duracao"] === null || $dados["duracao"] === false)
+        return "Informe a duração no formato HH:MM, como 01:30.";
+
+    if($dados["duracao"] <= 0)
+        return "Informe quanto tempo durou a sessão.";
+
+    return null;
+}
+
+if(($_GET["tela"] ?? "") === "stats")
+    mystats($usuario_id);
+
 $chave = $_GET["secao"] ?? "";
 $secao = SECOES[$chave] ?? null;
 
@@ -103,7 +154,10 @@ if(!$secao)
 
 $hobby_id = secao_hobby_id($usuario_id, $secao["nome"], false);
 $acao = $_POST["acao"] ?? "";
-$voltar = PAGINA . "?secao=$chave";
+$lista_url = PAGINA . "?secao=$chave";
+// $voltar mantém a página atual da lista: editar ou excluir na página 3 volta para a página 3.
+// Filtrar, ordenar e cadastrar usam $lista_url e voltam para a página 1.
+$voltar = pagina_url($lista_url, pagina_atual());
 $erro = null;
 $confirmar_item = null;
 
@@ -124,7 +178,7 @@ if($hobby_id && $acao === "registro_del")
 if($acao === "registro_cad" || ($hobby_id && $acao === "registro_up"))
 {
     $dados = registros_dados_post($secao);
-    $avaliacao = avaliacoes_dados_post();
+    $avaliacao = avaliacoes_dados_post($dados["status"]);
     $erro = registros_validar($secao, $dados, $acao);
 
     if(!$erro && $acao === "registro_cad" && !avaliacoes_vazia($avaliacao))
@@ -145,7 +199,7 @@ if($acao === "registro_cad" || ($hobby_id && $acao === "registro_up"))
         else
             registros_up($usuario_id, $hobby_id, (int) ($_POST["registro_id"] ?? 0), $dados);
 
-        redirecionar($voltar);
+        redirecionar($acao === "registro_cad" ? $lista_url : $voltar);
     }
 }
 
@@ -155,7 +209,7 @@ if($hobby_id && $acao === "registro_atualizar")
     $item_id = (int) ($_POST["item_id"] ?? 0);
     $status_atual = registros_status_get($usuario_id, $hobby_id, $item_id);
     $status = $_POST["status"] ?? "";
-    $avaliacao = avaliacoes_dados_post();
+    $avaliacao = avaliacoes_dados_post($status);
 
     if($status_atual === null)
         redirecionar($voltar);
@@ -170,12 +224,43 @@ if($hobby_id && $acao === "registro_atualizar")
     if(!$erro)
     {
         registros_atualizar($usuario_id, $hobby_id, $item_id, $status, avaliacoes_vazia($avaliacao) ? null : $avaliacao);
+
+        // Depois de salvar, volta para a lista com o formulário fechado.
+        aviso_definir("Item atualizado.");
+        redirecionar($voltar);
+    }
+}
+
+// Sessões de consumo: o tempo de cada vez que o item foi jogado, lido ou assistido.
+if($hobby_id && in_array($acao, ["sessao_cad", "sessao_up", "sessao_del"], true))
+{
+    $item_id = (int) ($_POST["item_id"] ?? 0);
+    $sessao_id = (int) ($_POST["sessao_id"] ?? 0);
+
+    if($acao === "sessao_del")
+    {
+        sessoes_del($usuario_id, $item_id, $sessao_id);
+        redirecionar("$voltar&ver=$item_id");
+    }
+
+    $dados = sessoes_dados_post();
+    $erro = sessoes_validar($dados);
+
+    if(!$erro)
+    {
+        if($acao === "sessao_cad")
+            sessoes_cad($usuario_id, $hobby_id, $item_id, $dados);
+        else
+            sessoes_up($usuario_id, $item_id, $sessao_id, $dados);
+
         redirecionar("$voltar&ver=$item_id");
     }
 }
 
-$filtro = filtros_processar("my_fun", $chave, $voltar);
-$registros = $hobby_id ? registros_get($usuario_id, $hobby_id, $filtro) : [];
+$filtro = filtros_processar("my_fun", $chave, $lista_url);
+[$registros, $paginacao] = $hobby_id
+    ? paginacao_buscar(fn($pagina) => registros_get($usuario_id, $hobby_id, $filtro, $pagina), $lista_url)
+    : [[], paginacao_dados(0, 1, $lista_url)];
 $editar = null;
 $ver = null;
 $ver_id = (int) ($_GET["ver"] ?? $_POST["item_id"] ?? 0);
@@ -189,21 +274,33 @@ foreach($registros as $registro)
         $ver = $registro;
 }
 
+$sessoes = $ver ? sessoes_get($usuario_id, (int) $ver["id"]) : [];
+$editar_sessao = null;
+
+foreach($sessoes as $sessao)
+    if((int) $sessao["id"] === (int) ($_GET["editar_sessao"] ?? 0))
+        $editar_sessao = $sessao;
+
 exibir(["myFun/itens"], [
     "titulo" => "MyFun: " . $secao["nome"],
     "erro" => $erro,
     "secao" => $secao,
     "status" => STATUS,
     "registros" => $registros,
+    "paginacao" => $paginacao,
     "editar" => $editar,
     "form_aberto" => $editar || ($erro && in_array($acao, ["registro_cad", "registro_up"], true)),
     "ver" => $ver,
     "historico" => $ver ? avaliacoes_get($usuario_id, (int) $ver["id"]) : [],
+    "sessoes" => $sessoes,
+    "editar_sessao" => $editar_sessao,
+    "sessao_form_aberto" => $editar_sessao || ($erro && in_array($acao, ["sessao_cad", "sessao_up"], true)),
     "voltar" => $voltar,
     "confirmar_item" => $confirmar_item,
-    "lista_url" => $voltar,
+    "lista_url" => $lista_url,
     "menu" => "my_fun",
     "filtro" => $filtro,
+    "scripts" => ["js/situacao.js", "js/tempo.js"],
 ]);
 
 ?>

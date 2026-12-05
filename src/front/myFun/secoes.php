@@ -1,3 +1,5 @@
+<p><a href="myFun.php?tela=stats">MyStats</a>: estatísticas do MyFun</p>
+
 <ul>
     <?php foreach($secoes as $chave_secao => $item): ?>
         <li>

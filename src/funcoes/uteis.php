@@ -50,6 +50,48 @@ function data_br($data)
     return $data ? date("d/m/Y", strtotime($data)) : "";
 }
 
+// 90 vira "1h30", 120 vira "2h" e 45 vira "45min". Vazio quando não há tempo registrado.
+function minutos_hm($minutos)
+{
+    $minutos = (int) $minutos;
+
+    if($minutos <= 0)
+        return "";
+
+    $horas = intdiv($minutos, 60);
+    $resto = $minutos % 60;
+
+    if(!$horas)
+        return "{$resto}min";
+
+    return $resto ? sprintf("%dh%02d", $horas, $resto) : "{$horas}h";
+}
+
+// Tempo digitado como HH:MM ("1:30", "01:30", até "99:59") em minutos: 90.
+// Devolve null quando vazio e false quando fora do formato.
+// $max_horas: o alvo das metas de tempo aceita até 999 horas ("100 horas em 2026").
+function hhmm_para_minutos($texto, $max_horas = 99)
+{
+    $texto = trim((string) $texto);
+
+    if($texto === "")
+        return null;
+
+    if(!preg_match('/^(\d{1,3}):([0-5]\d)$/', $texto, $partes) || (int) $partes[1] > $max_horas)
+        return false;
+
+    return (int) $partes[1] * 60 + (int) $partes[2];
+}
+
+// 90 vira "01:30", para preencher os campos de tempo na edição. Vazio quando não há valor.
+function minutos_para_hhmm($minutos)
+{
+    if($minutos === null || $minutos === "")
+        return "";
+
+    return sprintf("%02d:%02d", intdiv((int) $minutos, 60), (int) $minutos % 60);
+}
+
 function data_valida($data)
 {
     $convertida = DateTime::createFromFormat("Y-m-d", (string) $data);

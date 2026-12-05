@@ -30,7 +30,8 @@ function secao_hobby_id($usuario_id, $nome, $criar)
 
 // $filtro: titulo (contém), situacao, tipo, nota_min, ordem e dir.
 // O LATERAL busca a última nota de cada item uma vez, e "n.nota" pode ser usada no filtro e na ordem.
-function registros_get($usuario_id, $hobby_id, $filtro)
+// Devolve só a página $pagina; total_linhas (COUNT(*) OVER()) é o total do filtro, em toda linha.
+function registros_get($usuario_id, $hobby_id, $filtro, $pagina)
 {
     $parametros = [$hobby_id, $usuario_id];
     $where = "";
@@ -54,10 +55,12 @@ function registros_get($usuario_id, $hobby_id, $filtro)
         "situacao" => "CASE i.status WHEN 'quero' THEN 1 WHEN 'em_andamento' THEN 2 WHEN 'concluido' THEN 3 WHEN 'abandonado' THEN 4 END",
         "inicio" => "i.data_inicio",
         "nota" => "n.nota",
+        "tempo" => "t.minutos",
         default => null,
     };
 
-    $query = "SELECT i.id, i.titulo, i.tipo, i.status, i.data_inicio, n.nota
+    $query = "SELECT i.id, i.titulo, i.tipo, i.status, i.data_inicio, n.nota, t.minutos,
+                     COUNT(*) OVER() AS total_linhas
               FROM itens_consumo i
               JOIN hobbies h ON h.id = i.hobby_id
               LEFT JOIN LATERAL (
@@ -67,8 +70,13 @@ function registros_get($usuario_id, $hobby_id, $filtro)
                   ORDER BY a.criado_em DESC, a.id DESC
                   LIMIT 1
               ) n ON true
+              LEFT JOIN LATERAL (
+                  SELECT SUM(s.duracao_minutos) AS minutos
+                  FROM sessoes_consumo s
+                  WHERE s.item_id = i.id
+              ) t ON true
               WHERE i.hobby_id = $1 AND h.usuario_id = $2$where
-              ORDER BY " . sql_ordem($ordem, $filtro, "i.titulo, i.id");
+              ORDER BY " . sql_ordem($ordem, $filtro, "i.titulo, i.id") . sql_pagina($parametros, $pagina);
 
     return selectDB($query, $parametros);
 }
@@ -177,6 +185,73 @@ function registros_total_dependentes($usuario_id, $registro_id)
     return (int) ($total[0]["total"] ?? 0);
 }
 
+function sessoes_get($usuario_id, $item_id)
+{
+    $query = "SELECT s.id, s.data, s.duracao_minutos, s.observacoes
+              FROM sessoes_consumo s
+              JOIN itens_consumo i ON i.id = s.item_id
+              JOIN hobbies h ON h.id = i.hobby_id
+              WHERE s.item_id = $1 AND h.usuario_id = $2
+              ORDER BY s.data DESC, s.id DESC";
+
+    return selectDB($query, [$item_id, $usuario_id]);
+}
+
+// Grava a sessão e, se o item ainda estava em "Quero", passa para "Em andamento" e preenche
+// a data de início vazia com a data da sessão. As duas gravações entram juntas.
+function sessoes_cad($usuario_id, $hobby_id, $item_id, $dados)
+{
+    $query = "INSERT INTO sessoes_consumo (item_id, data, duracao_minutos, observacoes)
+              SELECT i.id, $1::date, $2::integer, $3
+              FROM itens_consumo i
+              JOIN hobbies h ON h.id = i.hobby_id
+              WHERE i.id = $4 AND i.hobby_id = $5 AND h.usuario_id = $6
+              RETURNING id";
+
+    $parametros = [$dados["data"], $dados["duracao"], $dados["observacoes"], $item_id, $hobby_id, $usuario_id];
+
+    executarDB("BEGIN");
+
+    try
+    {
+        if(selectDB($query, $parametros))
+        {
+            $query = "UPDATE itens_consumo
+                      SET status = 'em_andamento', data_inicio = COALESCE(data_inicio, $1::date)
+                      WHERE id = $2 AND status = 'quero'";
+            executarDB($query, [$dados["data"], $item_id]);
+        }
+
+        executarDB("COMMIT");
+    } catch (Exception $e)
+    {
+        executarDB("ROLLBACK");
+        throw $e;
+    }
+}
+
+function sessoes_up($usuario_id, $item_id, $sessao_id, $dados)
+{
+    $query = "UPDATE sessoes_consumo s
+              SET data = $1, duracao_minutos = $2, observacoes = $3
+              FROM itens_consumo i
+              JOIN hobbies h ON h.id = i.hobby_id
+              WHERE s.id = $4 AND s.item_id = $5 AND i.id = s.item_id AND h.usuario_id = $6";
+
+    $parametros = [$dados["data"], $dados["duracao"], $dados["observacoes"], $sessao_id, $item_id, $usuario_id];
+
+    executarDB($query, $parametros);
+}
+
+function sessoes_del($usuario_id, $item_id, $sessao_id)
+{
+    $query = "DELETE FROM sessoes_consumo s
+              USING itens_consumo i, hobbies h
+              WHERE s.id = $1 AND s.item_id = $2 AND i.id = s.item_id AND h.id = i.hobby_id AND h.usuario_id = $3";
+
+    executarDB($query, [$sessao_id, $item_id, $usuario_id]);
+}
+
 function avaliacoes_get($usuario_id, $item_id)
 {
     $query = "SELECT a.nota, a.review, a.data_conclusao, a.criado_em
@@ -200,5 +275,93 @@ function avaliacoes_cad($usuario_id, $item_id, $dados)
 
     executarDB($query, [$dados["nota"], $dados["review"], $dados["data_conclusao"], $item_id, $usuario_id]);
 }
+
+// ===== MyStats do MyFun =====
+// Períodos chegam como $inicio (incluso) e $fim (excluso), no formato AAAA-MM-DD.
+// Categorias sem dados não voltam das consultas; o fluxo completa com zero.
+
+// Anos com alguma atividade no MyFun, do mais recente para o mais antigo.
+function myfun_stats_anos($usuario_id)
+{
+    $query = "SELECT DISTINCT EXTRACT(YEAR FROM d.data)::int AS ano
+              FROM (
+                  SELECT s.data
+                  FROM sessoes_consumo s
+                  JOIN itens_consumo i ON i.id = s.item_id
+                  JOIN hobbies h ON h.id = i.hobby_id
+                  WHERE h.usuario_id = $1
+                  UNION ALL
+                  SELECT a.data_conclusao
+                  FROM avaliacoes_item a
+                  JOIN itens_consumo i ON i.id = a.item_id
+                  JOIN hobbies h ON h.id = i.hobby_id
+                  WHERE h.usuario_id = $1 AND a.data_conclusao IS NOT NULL
+              ) d
+              ORDER BY ano DESC";
+
+    return array_map("strval", array_column(selectDB($query, [$usuario_id]), "ano"));
+}
+
+// Situação atual de todos os itens do MyFun.
+function myfun_stats_situacao($usuario_id)
+{
+    $query = "SELECT i.status, COUNT(*) AS total
+              FROM itens_consumo i
+              JOIN hobbies h ON h.id = i.hobby_id
+              WHERE h.usuario_id = $1 AND h.categoria = 'consumo'
+              GROUP BY i.status";
+
+    return array_column(selectDB($query, [$usuario_id]), "total", "status");
+}
+
+// Média da última nota de cada item, por categoria. Itens sem nota não entram na média.
+function myfun_stats_medias($usuario_id)
+{
+    $query = "SELECT h.nome, COUNT(n.nota) AS avaliados, ROUND(AVG(n.nota), 1) AS media
+              FROM itens_consumo i
+              JOIN hobbies h ON h.id = i.hobby_id
+              LEFT JOIN LATERAL (
+                  SELECT a.nota
+                  FROM avaliacoes_item a
+                  WHERE a.item_id = i.id AND a.nota IS NOT NULL
+                  ORDER BY a.criado_em DESC, a.id DESC
+                  LIMIT 1
+              ) n ON true
+              WHERE h.usuario_id = $1 AND h.categoria = 'consumo'
+              GROUP BY h.nome";
+
+    $linhas = selectDB($query, [$usuario_id]);
+
+    return array_combine(array_column($linhas, "nome"), $linhas);
+}
+
+// Conclusões no período por categoria. Cada data de conclusão do histórico conta: uma releitura conta de novo.
+function myfun_stats_concluidos($usuario_id, $inicio, $fim)
+{
+    $query = "SELECT h.nome, COUNT(*) AS total
+              FROM avaliacoes_item a
+              JOIN itens_consumo i ON i.id = a.item_id
+              JOIN hobbies h ON h.id = i.hobby_id
+              WHERE h.usuario_id = $1 AND h.categoria = 'consumo'
+                AND a.data_conclusao >= $2::date AND a.data_conclusao < $3::date
+              GROUP BY h.nome";
+
+    return array_column(selectDB($query, [$usuario_id, $inicio, $fim]), "total", "nome");
+}
+
+// Minutos das sessões de consumo no período, por categoria.
+function myfun_stats_minutos($usuario_id, $inicio, $fim)
+{
+    $query = "SELECT h.nome, SUM(s.duracao_minutos) AS total
+              FROM sessoes_consumo s
+              JOIN itens_consumo i ON i.id = s.item_id
+              JOIN hobbies h ON h.id = i.hobby_id
+              WHERE h.usuario_id = $1 AND h.categoria = 'consumo'
+                AND s.data >= $2::date AND s.data < $3::date
+              GROUP BY h.nome";
+
+    return array_column(selectDB($query, [$usuario_id, $inicio, $fim]), "total", "nome");
+}
+
 
 ?>
